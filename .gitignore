@@ -27,3 +27,5 @@ dist/
 i18n/
 __pycache__
 *.json
+
+supported_languages.md
