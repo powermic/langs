@@ -3,6 +3,9 @@
 
 ISO 639-1 codes from the API (e.g. uk) are mapped to app codes (e.g. ua)
 via language_codes before writing output files.
+
+If all-langs.json already exists, it is reused and the API is not called;
+only supported-langs.json is regenerated from supported-languages.md.
 """
 
 import json
@@ -11,7 +14,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from language_codes import to_app, to_iso
+from language_codes import to_app
 
 API_URL = "https://tm-town.com/api/languages?query="
 ALL_OUTPUT_FILE = "all-langs.json"
@@ -29,10 +32,18 @@ def read_supported_language_codes(path: str = SUPPORTED_LANGUAGES_FILE) -> list[
     return codes
 
 
-def fetch_language_codes(
-    supported_codes: list[str],
-) -> tuple[list[str], list[str]]:
-    supported_set_iso = {to_iso(code) for code in supported_codes}
+def load_all_language_codes(path: str | Path) -> list[str]:
+    with Path(path).open(encoding="utf-8") as file:
+        data = json.load(file)
+    if not isinstance(data, dict) or "langues" not in data:
+        raise ValueError(f'Expected object with "langues" key in {path}')
+    codes = data["langues"]
+    if not isinstance(codes, list):
+        raise ValueError(f'"langues" must be a list in {path}')
+    return codes
+
+
+def fetch_all_language_codes_from_api() -> list[str]:
     request = urllib.request.Request(
         API_URL,
         headers={"User-Agent": "lang-fetch/1.0"},
@@ -44,20 +55,27 @@ def fetch_language_codes(
         raise ValueError(f"Unexpected API response type: {type(data).__name__}")
 
     all_codes: list[str] = []
-    supported_found: set[str] = set()
-
     for item in data:
         code_iso = item.get("iso_639_1_code")
         if not code_iso:
             continue
-        code_app = to_app(code_iso)
-        all_codes.append(code_app)
-        if code_iso in supported_set_iso:
-            supported_found.add(code_app)
+        all_codes.append(to_app(code_iso))
 
     all_codes.sort()
-    filtered_supported = [code for code in supported_codes if code in supported_found]
-    return all_codes, filtered_supported
+    return all_codes
+
+
+def load_or_fetch_all_language_codes(path: str | Path) -> tuple[list[str], bool]:
+    """Return (all codes, fetched_from_api)."""
+    path = Path(path)
+    if path.is_file():
+        return load_all_language_codes(path), False
+    return fetch_all_language_codes_from_api(), True
+
+
+def filter_supported_codes(supported_codes: list[str], all_codes: list[str]) -> list[str]:
+    all_set = set(all_codes)
+    return [code for code in supported_codes if code in all_set]
 
 
 def save_languages(codes: list[str], path: str) -> None:
@@ -76,8 +94,10 @@ def main() -> int:
 
     try:
         supported_codes = read_supported_language_codes()
-        all_codes, filtered_supported = fetch_language_codes(supported_codes)
-        save_languages(all_codes, all_output)
+        all_codes, fetched_all = load_or_fetch_all_language_codes(all_output)
+        filtered_supported = filter_supported_codes(supported_codes, all_codes)
+        if fetched_all:
+            save_languages(all_codes, all_output)
         save_languages(filtered_supported, supported_output)
     except FileNotFoundError as exc:
         print(f"Missing supported languages file: {exc}", file=sys.stderr)
@@ -86,10 +106,13 @@ def main() -> int:
         print(f"Failed to fetch languages: {exc}", file=sys.stderr)
         return 1
     except (ValueError, json.JSONDecodeError) as exc:
-        print(f"Invalid API response: {exc}", file=sys.stderr)
+        print(f"Invalid language data: {exc}", file=sys.stderr)
         return 1
 
-    print(f"Saved {len(all_codes)} language codes to {all_output}")
+    if fetched_all:
+        print(f"Saved {len(all_codes)} language codes to {all_output}")
+    else:
+        print(f"Using {len(all_codes)} language codes from {all_output}")
     print(f"Saved {len(filtered_supported)} supported language codes to {supported_output}")
     return 0
 
